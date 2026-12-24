@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="密碼庫">
+<link rel="manifest" href="manifest.json"><title>密碼庫</title>
+<style>
+:root{color-scheme:light dark;--bg:#e8edf0;--card:#fff;--ink:#172a36;--sub:#566b78;--line:#c5d1d8;--key:#0f6a70;--on:#fff}
+@media(prefers-color-scheme:dark){:root{--bg:#101c24;--card:#182a35;--ink:#e6eef2;--sub:#9db1bd;--line:#2e4654;--key:#5cc8c2;--on:#08262a}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,"PingFang TC","Microsoft JhengHei",sans-serif}
+main{max-width:34rem;margin:auto;padding:calc(20px + env(safe-area-inset-top)) 16px calc(40px + env(safe-area-inset-bottom))}
+h1{font-size:2rem;margin:0 0 8px;letter-spacing:.2em}
+input,textarea,button{font:inherit;color:inherit;border:1px solid var(--line);border-radius:8px;padding:10px 12px;background:var(--card)}
+input,textarea{width:100%;margin:4px 0}
+button{cursor:pointer}.p{background:var(--key);color:var(--on);border-color:var(--key);font-weight:600}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+article{background:var(--card);border-left:5px solid var(--key);padding:10px 14px;margin:10px 0;overflow-wrap:anywhere}
+article b{font-size:1.1rem}small,p{color:var(--sub)}#msg{min-height:1.6em;color:var(--key);font-weight:600}
+</style></head><body><main>
+<h1>密碼庫</h1><div id="msg" role="status"></div>
+<section id="lock">
+ <p id="hint"></p>
+ <input id="m1" type="password" placeholder="主密碼" autocomplete="off">
+ <input id="m2" type="password" placeholder="再輸入一次主密碼" autocomplete="off">
+ <div class="row"><button class="p" id="go">解鎖</button></div>
+</section>
+<section id="app" hidden>
+ <input id="q" type="search" placeholder="搜尋名稱、帳號或網址">
+ <div class="row"><button class="p" id="add">新增</button><button id="exp">匯出備份</button><button id="impBtn">匯入備份</button><button id="out">上鎖</button></div>
+ <input id="file" type="file" accept=".json,application/json" hidden>
+ <input id="bpw" type="password" placeholder="備份的主密碼（和目前不同才需要填）">
+ <div id="edit" hidden>
+  <input id="f_name" placeholder="名稱（例如：Google）">
+  <input id="f_user" placeholder="帳號" autocapitalize="off">
+  <input id="f_pw" placeholder="密碼" autocapitalize="off" autocomplete="off">
+  <div class="row"><button id="gen">產生強密碼</button></div>
+  <input id="f_url" placeholder="網址（可不填）">
+  <textarea id="f_note" rows="3" placeholder="備註（可不填）"></textarea>
+  <div class="row"><button class="p" id="save">儲存</button><button id="cancel">取消</button></div>
+ </div>
+ <div id="list"></div>
+</section>
+</main><script>
+const $=id=>document.getElementById(id),KEY='pwvault1',F=['name','user','pw','url','note'],enc=new TextEncoder();
+let key=null,salt=null,items=[],editing=null,idle;
+const say=t=>{$('msg').textContent=t};
+const b64=a=>{let s='';new Uint8Array(a).forEach(c=>s+=String.fromCharCode(c));return btoa(s)};
+const un=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+const stored=()=>{try{return localStorage.getItem(KEY)}catch(e){return null}};
+async function derive(pw,s){const b=await crypto.subtle.importKey('raw',enc.encode(pw),'PBKDF2',false,['deriveKey']);
+ return crypto.subtle.deriveKey({name:'PBKDF2',salt:s,iterations:600000,hash:'SHA-256'},b,{name:'AES-GCM',length:256},false,['encrypt','decrypt'])}
+async function pack(){const iv=crypto.getRandomValues(new Uint8Array(12));
+ const d=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,enc.encode(JSON.stringify(items)));
+ return JSON.stringify({v:1,salt:b64(salt),iv:b64(iv),data:b64(d)})}
+const open_=async(o,k)=>JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:un(o.iv)},k,un(o.data))));
+async function persist(){try{localStorage.setItem(KEY,await pack());return true}catch(e){say('這個瀏覽器無法儲存！請立刻匯出備份');return false}}
+function lockView(){const has=!!stored();$('m2').hidden=has;$('go').textContent=has?'解鎖':'建立密碼庫';
+ $('hint').textContent=has?'輸入主密碼解鎖。':'第一次使用：設定至少 10 個字的主密碼。忘記就無法救回。'}
+function lock(){key=null;items=[];editing=null;$('list').textContent='';F.forEach(f=>$('f_'+f).value='');$('q').value=$('bpw').value='';
+ $('app').hidden=$('edit').hidden=true;$('lock').hidden=false;say('');lockView()}
+$('go').onclick=async()=>{const pw=$('m1').value,s=stored();
+ if(!crypto.subtle)return say('此開啟方式不支援加密，請改用 Chrome、Edge 或 https 網址');
+ if(!s&&(pw.length<10||pw!==$('m2').value))return say('主密碼需至少 10 個字，且兩次相同');
+ say('處理中…');
+ try{if(s){const o=JSON.parse(s);salt=un(o.salt);key=await derive(pw,salt);items=await open_(o,key)}
+  else{salt=crypto.getRandomValues(new Uint8Array(16));key=await derive(pw,salt);items=[];if(!await persist())return}
+  $('m1').value=$('m2').value='';$('lock').hidden=true;$('app').hidden=false;say('');render();touch()
+ }catch(e){key=null;say('主密碼錯誤，或資料已損壞')}};
+$('m1').onkeydown=$('m2').onkeydown=e=>{if(e.key==='Enter')$('go').click()};
+function btn(t,fn){const b=document.createElement('button');b.textContent=t;b.onclick=fn;return b}
+async function copy(t,label){try{await navigator.clipboard.writeText(t);say('已複製'+label+'，貼上後建議清除剪貼簿')}catch(e){say('無法自動複製，請按「顯示」後手動複製')}}
+function render(){const q=$('q').value.toLowerCase(),L=$('list');L.textContent='';
+ const show=items.filter(i=>!i.del&&(i.name+i.user+i.url).toLowerCase().includes(q)).sort((a,b)=>a.name.localeCompare(b.name,'zh-Hant'));
+ if(!show.length)L.textContent=q?'找不到符合的項目':'還沒有資料，按「新增」存第一組密碼。';
+ show.forEach(i=>{const a=document.createElement('article'),add=(tag,t)=>{const e=document.createElement(tag);e.textContent=t;a.append(e);return e};
+  add('b',i.name);add('div',i.user);if(i.url)add('small',i.url);if(i.note)add('p',i.note).style.whiteSpace='pre-wrap';
+  const sec=add('div','••••••••'),r=add('div','');r.className='row';
+  r.append(btn('複製帳號',()=>copy(i.user,'帳號')),btn('複製密碼',()=>copy(i.pw,'密碼')),
+   btn('顯示',()=>{sec.textContent=sec.textContent===i.pw?'••••••••':i.pw}),btn('編輯',()=>form(i)));
+  const d=btn('刪除',async()=>{if(d.textContent==='刪除'){d.textContent='再按一次刪除';return}
+   Object.assign(i,{del:1,user:'',pw:'',url:'',note:'',t:Date.now()});await persist();render()});
+  r.append(d);L.append(a)})}
+function form(i){editing=i;F.forEach(f=>$('f_'+f).value=i?i[f]:'');$('edit').hidden=false;$('f_name').focus()}
+$('q').oninput=render;$('add').onclick=()=>form(null);$('cancel').onclick=()=>{$('edit').hidden=true};
+$('gen').onclick=()=>{const c='ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#$%*-_?',max=256-256%c.length;let p='';
+ while(p.length<18){const x=crypto.getRandomValues(new Uint8Array(1))[0];if(x<max)p+=c[x%c.length]}$('f_pw').value=p};
+$('save').onclick=async()=>{if(!$('f_name').value.trim())return say('請填名稱');
+ const i=editing||{id:b64(crypto.getRandomValues(new Uint8Array(9)))};F.forEach(f=>i[f]=$('f_'+f).value);i.t=Date.now();
+ if(!editing)items.push(i);if(await persist())say('已儲存');$('edit').hidden=true;render()};
+$('exp').onclick=async()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([await pack()],{type:'application/json'}));
+ a.download='密碼庫備份-'+new Date().toISOString().slice(0,10)+'.json';a.click();say('已匯出加密備份')};
+$('impBtn').onclick=()=>$('file').click();
+$('file').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f||!key)return;
+ try{const o=JSON.parse(await f.text()),p=$('bpw').value,k=p?await derive(p,un(o.salt)):(o.salt===b64(salt)?key:null);
+  if(!k)return say('請先在下方欄位輸入備份的主密碼，再匯入一次');
+  for(const n of await open_(o,k)){const x=items.findIndex(i=>i.id===n.id);if(x<0)items.push(n);else if(n.t>items[x].t)items[x]=n}
+  $('bpw').value='';if(await persist())say('匯入完成，已合併（保留較新的版本）');render()
+ }catch(err){say('匯入失敗：密碼不對或檔案不是備份檔')}};
+$('out').onclick=lock;
+function touch(){clearTimeout(idle);if(key)idle=setTimeout(lock,180000)}
+['pointerdown','keydown','input'].forEach(n=>addEventListener(n,touch));
+let hid=0;document.addEventListener('visibilitychange',()=>{if(document.hidden)hid=Date.now();else if(key&&Date.now()-hid>60000)lock()});
+if('serviceWorker'in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js');
+lockView();
+</script></body></html>
